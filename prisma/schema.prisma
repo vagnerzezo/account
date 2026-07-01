@@ -1,0 +1,19 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Gasto {
+  id          String   @id
+  descricao   String?
+  tag         String?
+  valor       Decimal  @db.Decimal(10, 2)
+  parcela     String   @default("1")
+  data        DateTime @default(now())
+  cartao      String
+  responsavel String
+  criadoEm    DateTime @default(now())
+}

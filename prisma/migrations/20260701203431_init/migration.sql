@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "Gasto" ALTER COLUMN "parcela" DROP DEFAULT,
+ALTER COLUMN "parcela" SET DATA TYPE TEXT;
