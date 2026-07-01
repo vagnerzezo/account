@@ -46,7 +46,7 @@ No painel **Variables**, adicione:
 
 ```env
 DATABASE_URL=postgresql://...          # Neon (pooler)
-DIRECT_DATABASE_URL=postgresql://...   # Neon (direct)
+DIRECT_DATABASE_URL=postgresql://...   # Neon (direct) — OBRIGATÓRIO no build
 PORT=3001
 EVOLUTION_URL=http://SEU_IP_VPS:8080   # ou URL pública da Evolution
 EVOLUTION_API_KEY=account-dev-key-2026
@@ -61,8 +61,10 @@ Em **Settings → Deploy**:
 
 | Campo | Valor |
 |-------|-------|
-| **Build Command** | `npm install && npx prisma generate` |
+| **Build Command** | `npm ci --ignore-scripts && npx prisma generate` |
 | **Start Command** | `npx prisma migrate deploy && npm start` |
+
+> **Importante:** `DATABASE_URL` e `DIRECT_DATABASE_URL` precisam estar nas Variables **antes** do deploy — o `prisma generate` usa `DIRECT_DATABASE_URL` do `prisma.config.ts`.
 
 #### 5. Gerar domínio público
 

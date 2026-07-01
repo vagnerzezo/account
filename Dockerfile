@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
@@ -6,7 +6,11 @@ COPY package*.json ./
 COPY prisma ./prisma
 COPY prisma.config.ts ./
 
-RUN npm ci && npx prisma generate
+# prisma.config.ts exige DIRECT_DATABASE_URL no generate — dummy só no build
+ENV DATABASE_URL="postgresql://build:build@127.0.0.1:5432/build"
+ENV DIRECT_DATABASE_URL="postgresql://build:build@127.0.0.1:5432/build"
+
+RUN npm ci --ignore-scripts && npx prisma generate
 
 COPY src ./src
 
