@@ -1,4 +1,4 @@
-const { createGastosParcelados, listGastos, listGastosByPeriod, deleteGasto, formatGasto, formatCurrency } = require("./gastoService");
+const { createGastosParcelados, listGastos, listGastosByPeriod, formatGasto, formatCurrency } = require("./gastoService");
 const { parseQuery } = require("./queryParser");
 const {
     CARTOES,
@@ -7,28 +7,22 @@ const {
     resolveOption,
     isOutro,
     parseParcela,
+    isSkip,
 } = require("./options");
 const { sendText, isSentByBot } = require("./evolution");
 
-const STEPS = ["valor", "tag", "cartao", "parcela", "responsavel"];
+const STEPS = ["valor", "descricao", "cartao", "parcela", "responsavel", "tag"];
 
 const QUESTIONS = {
     valor: "Qual o *valor* de cada parcela?\n(ex: 150 ou 89,90)",
-    tag: formatOptionsMenu("*Qual a tag?*", TAGS),
+    descricao: "Qual a *descrição*?\n(envie *pular* se não quiser)",
     cartao: formatOptionsMenu("*Qual o cartão?*", CARTOES),
     parcela: "Qual a *parcela*?\n(ex: *01/12*, *01/02* ou *12* — cria os meses seguintes automaticamente)",
     responsavel: "Quem é o *responsável*?",
+    tag: formatOptionsMenu("*Qual a tag?*", TAGS),
 };
 
 const sessions = new Map();
-
-function createContext(userId) {
-    return { userId, replies: [] };
-}
-
-function reply(ctx, text) {
-    ctx.replies.push(text);
-}
 
 function normalizePhone(value) {
     return String(value || "").replace(/\D/g, "");
@@ -38,10 +32,10 @@ function phoneFromJid(remoteJid) {
     return normalizePhone(String(remoteJid || "").split("@")[0]);
 }
 
-function isAuthorized(userId) {
+function isAuthorized(phone) {
     const allowed = normalizePhone(process.env.MEU_TELEFONE);
     if (!allowed) return true;
-    return userId === allowed || userId.endsWith(allowed) || allowed.endsWith(userId);
+    return phone === allowed || phone.endsWith(allowed) || allowed.endsWith(phone);
 }
 
 function parseValor(text) {
@@ -51,34 +45,38 @@ function parseValor(text) {
     return valor;
 }
 
-function getSession(userId) {
-    return sessions.get(userId);
+function getSession(phone) {
+    return sessions.get(phone);
 }
 
-function clearSession(userId) {
-    sessions.delete(userId);
+function clearSession(phone) {
+    sessions.delete(phone);
 }
 
-function startSession(userId) {
-    sessions.set(userId, { step: 0, dados: {}, awaitingCustom: null });
+function startSession(phone) {
+    sessions.set(phone, { step: 0, dados: {}, awaitingCustom: null });
 }
 
-function askCurrentStep(ctx) {
-    const session = getSession(ctx.userId);
+async function reply(phone, text) {
+    await sendText(phone, text);
+}
+
+async function askCurrentStep(phone) {
+    const session = getSession(phone);
     if (!session) return;
 
     const stepName = STEPS[session.step];
-    reply(ctx, QUESTIONS[stepName]);
+    await reply(phone, QUESTIONS[stepName]);
 }
 
-function askCustomOption(ctx, tipo) {
+async function askCustomOption(phone, tipo) {
     const label = tipo === "cartao" ? "cartão" : "tag";
-    reply(ctx, `Digite o nome da ${label}:`);
+    await reply(phone, `Digite o nome da ${label}:`);
 }
 
-function sendHelp(ctx) {
-    reply(
-        ctx,
+async function sendHelp(phone) {
+    await reply(
+        phone,
         [
             "*Comandos disponíveis:*",
             "• *novo* — registrar um gasto",
@@ -86,15 +84,13 @@ function sendHelp(ctx) {
             "• *mes* — total gasto no mês atual",
             "• *Quanto gastei no mês?* — resumo do mês",
             "• *Quanto gastei em alimentação?* — filtro por tag",
-            "• *excluir gasto01* — remove o gasto (e todas as parcelas, se parcelado)",
-            "• *excluir todas gasto01* — remove parcelas antigas sem grupo",
             "• *cancelar* — cancelar registro em andamento",
             "• *ajuda* — ver esta mensagem",
         ].join("\n")
     );
 }
 
-async function sendPeriodReport(ctx, filters = {}) {
+async function sendPeriodReport(phone, filters = {}) {
     const { gastos, total, label } = await listGastosByPeriod(filters);
 
     const filtros = [];
@@ -107,7 +103,7 @@ async function sendPeriodReport(ctx, filters = {}) {
         : `📊 *Gastos de ${label}*`;
 
     if (gastos.length === 0) {
-        reply(ctx, `${titulo}\n\nNenhum gasto encontrado neste período.`);
+        await reply(phone, `${titulo}\n\nNenhum gasto encontrado neste período.`);
         return;
     }
 
@@ -115,8 +111,8 @@ async function sendPeriodReport(ctx, filters = {}) {
     const limite = 15;
     const extras = gastos.length > limite ? `\n\n... e mais ${gastos.length - limite} gasto(s)` : "";
 
-    reply(
-        ctx,
+    await reply(
+        phone,
         [
             titulo,
             "",
@@ -129,62 +125,21 @@ async function sendPeriodReport(ctx, filters = {}) {
     );
 }
 
-async function sendList(ctx) {
+async function sendList(phone) {
     const gastos = await listGastos(5);
 
     if (gastos.length === 0) {
-        reply(ctx, "Nenhum gasto registrado ainda.");
+        await reply(phone, "Nenhum gasto registrado ainda.");
         return;
     }
 
     const linhas = gastos.map((gasto, index) => `${index + 1}. ${formatGasto(gasto)}`);
-    reply(ctx, ["*Últimos gastos:*", "", ...linhas, "", "_Para excluir: *excluir gasto01*_"].join("\n"));
+    await reply(phone, ["*Últimos gastos:*", ...linhas].join("\n"));
 }
 
-function parseDeleteCommand(message) {
-    const text = String(message || "").trim();
-    const patterns = [
-        /^(?:excluir|deletar|remover)\s+(?:todas?\s+)?(gasto\d+)$/i,
-        /^(?:excluir|deletar|remover)\s+(gasto\d+)\s+todas?$/i,
-    ];
-
-    for (const pattern of patterns) {
-        const match = text.match(pattern);
-        if (!match) continue;
-
-        const id = match[1].toLowerCase();
-        const todasParcelas = /todas?/i.test(text);
-        return { id, todasParcelas };
-    }
-
-    return null;
-}
-
-async function handleDelete(ctx, { id, todasParcelas }) {
-    try {
-        const result = await deleteGasto(id, { todasParcelas });
-
-        if (result.quantidade > 1) {
-            const ids = result.gastos.map((gasto) => gasto.id).join(", ");
-            const grupo = result.grupoId ? `\nGrupo: *${result.grupoId}*` : "";
-            reply(ctx, `🗑️ *${result.quantidade} parcelas removidas!*${grupo}\nIDs: ${ids}`);
-            return;
-        }
-
-        reply(ctx, `🗑️ *Gasto removido!*\n${formatGasto(result.gastos[0])}`);
-    } catch (err) {
-        if (err.code === "P2025") {
-            reply(ctx, `Gasto *${id}* não encontrado.`);
-            return;
-        }
-
-        throw err;
-    }
-}
-
-async function finishGasto(ctx, session) {
+async function finishGasto(phone, session) {
     const gastos = await createGastosParcelados(session.dados);
-    clearSession(ctx.userId);
+    clearSession(phone);
 
     const primeiro = gastos[0];
     const ultimo = gastos[gastos.length - 1];
@@ -195,34 +150,35 @@ async function finishGasto(ctx, session) {
         new Date(data).toLocaleDateString("pt-BR", { month: "short", year: "numeric" });
 
     if (gastos.length === 1) {
-        reply(
-            ctx,
+        await reply(
+            phone,
             [
                 "✅ *Gasto salvo!*",
                 "",
                 `ID: ${primeiro.id}`,
                 `Valor: ${valorParcela}`,
-                `Tag: ${primeiro.tag || "—"}`,
+                `Descrição: ${primeiro.descricao || "—"}`,
                 `Cartão: ${primeiro.cartao}`,
                 `Parcela: ${primeiro.parcela}`,
                 `Responsável: ${primeiro.responsavel}`,
+                `Tag: ${primeiro.tag || "—"}`,
             ].join("\n")
         );
         return;
     }
 
-    reply(
-        ctx,
+    await reply(
+        phone,
         [
             `✅ *${gastos.length} gastos criados!*`,
-            `Grupo: *${primeiro.grupoId}*`,
             `Parcelas: ${primeiro.parcela} → ${ultimo.parcela}`,
             "",
             `Valor/parcela: ${valorParcela}`,
             `Total: ${valorTotal}`,
-            `Tag: ${primeiro.tag || "—"}`,
+            `Descrição: ${primeiro.descricao || "—"}`,
             `Cartão: ${primeiro.cartao}`,
             `Responsável: ${primeiro.responsavel}`,
+            `Tag: ${primeiro.tag || "—"}`,
             "",
             `IDs: ${primeiro.id} → ${ultimo.id}`,
             `Meses: ${formatData(primeiro.data)} → ${formatData(ultimo.data)}`,
@@ -230,29 +186,35 @@ async function finishGasto(ctx, session) {
     );
 }
 
-async function handleOptionStep(ctx, session, text, opcoes, field) {
+async function handleOptionStep(phone, session, text, opcoes, field) {
     const escolha = resolveOption(text, opcoes);
 
     if (!escolha) {
-        reply(ctx, `Opção inválida. Escolha um número de 1 a ${opcoes.length} ou digite o nome.`);
-        reply(ctx, QUESTIONS[field]);
+        await reply(phone, `Opção inválida. Escolha um número de 1 a ${opcoes.length} ou digite o nome.`);
+        await reply(phone, QUESTIONS[field]);
         return false;
     }
 
     if (isOutro(escolha)) {
         session.awaitingCustom = field;
-        askCustomOption(ctx, field);
+        await askCustomOption(phone, field);
         return false;
     }
 
     session.dados[field] = escolha;
+
+    if (field === "tag") {
+        await finishGasto(phone, session);
+        return true;
+    }
+
     session.step += 1;
-    askCurrentStep(ctx);
+    await askCurrentStep(phone);
     return true;
 }
 
-async function handleStepAnswer(ctx, text) {
-    const session = getSession(ctx.userId);
+async function handleStepAnswer(phone, text) {
+    const session = getSession(phone);
     if (!session) return;
 
     if (session.awaitingCustom) {
@@ -260,14 +222,20 @@ async function handleStepAnswer(ctx, text) {
         const valor = String(text || "").trim();
 
         if (!valor) {
-            askCustomOption(ctx, field);
+            await askCustomOption(phone, field);
             return;
         }
 
         session.dados[field] = valor;
         session.awaitingCustom = null;
+
+        if (field === "tag") {
+            await finishGasto(phone, session);
+            return;
+        }
+
         session.step += 1;
-        askCurrentStep(ctx);
+        await askCurrentStep(phone);
         return;
     }
 
@@ -276,26 +244,25 @@ async function handleStepAnswer(ctx, text) {
     if (stepName === "valor") {
         const valor = parseValor(text);
         if (valor == null) {
-            reply(ctx, "Valor inválido. Envie um número maior que zero.\n(ex: 150 ou 89,90)");
+            await reply(phone, "Valor inválido. Envie um número maior que zero.\n(ex: 150 ou 89,90)");
             return;
         }
         session.dados.valor = valor;
     }
 
-    if (stepName === "tag") {
-        await handleOptionStep(ctx, session, text, TAGS, "tag");
-        return;
+    if (stepName === "descricao") {
+        session.dados.descricao = isSkip(text) ? null : String(text).trim();
     }
 
     if (stepName === "cartao") {
-        await handleOptionStep(ctx, session, text, CARTOES, "cartao");
+        await handleOptionStep(phone, session, text, CARTOES, "cartao");
         return;
     }
 
     if (stepName === "parcela") {
         const parcela = parseParcela(text);
         if (parcela == null) {
-            reply(ctx, "Parcela inválida.\nUse o formato *01/12* (parcela atual/total) ou *12* para 12x.");
+            await reply(phone, "Parcela inválida.\nUse o formato *01/12* (parcela atual/total) ou *12* para 12x.");
             return;
         }
         session.dados.parcela = parcela;
@@ -304,95 +271,87 @@ async function handleStepAnswer(ctx, text) {
     if (stepName === "responsavel") {
         const responsavel = String(text || "").trim();
         if (!responsavel) {
-            reply(ctx, "Responsável não pode ficar vazio. Quem é o *responsável*?");
+            await reply(phone, "Responsável não pode ficar vazio. Quem é o *responsável*?");
             return;
         }
         session.dados.responsavel = responsavel;
-        await finishGasto(ctx, session);
+    }
+
+    if (stepName === "tag") {
+        await handleOptionStep(phone, session, text, TAGS, "tag");
         return;
     }
 
     session.step += 1;
-    askCurrentStep(ctx);
+    await askCurrentStep(phone);
 }
 
-async function handleUserMessage(userId, text, { requireAuth = false, fromMe = false } = {}) {
-    const ctx = createContext(userId);
-
+async function handleMessage(remoteJid, text, fromMe = false) {
     const allowedPhone = normalizePhone(process.env.MEU_TELEFONE);
-    let resolvedUserId = userId;
+    let phone = phoneFromJid(remoteJid);
 
-    if (fromMe && allowedPhone && requireAuth && !isAuthorized(resolvedUserId)) {
-        resolvedUserId = allowedPhone;
+    if (fromMe && allowedPhone && !isAuthorized(phone)) {
+        phone = allowedPhone;
     }
 
-    ctx.userId = resolvedUserId;
-
     const message = String(text || "").trim();
-    if (!message) return { replies: ctx.replies };
 
-    if (requireAuth && !isAuthorized(resolvedUserId)) {
-        console.log(`[Chat] Ignorado (não autorizado): ${resolvedUserId}`);
-        return { replies: ctx.replies };
+    if (!message) return;
+    if (remoteJid.endsWith("@g.us")) return;
+    if (!isAuthorized(phone)) {
+        console.log(`[WhatsApp] Ignorado (não autorizado): ${phone} jid=${remoteJid}`);
+        return;
     }
 
     const command = message.toLowerCase();
 
     if (command === "ajuda" || command === "help") {
-        sendHelp(ctx);
-        return { replies: ctx.replies };
+        await sendHelp(phone);
+        return;
     }
 
     if (command === "cancelar") {
-        if (getSession(resolvedUserId)) {
-            clearSession(resolvedUserId);
-            reply(ctx, "Registro cancelado.");
+        if (getSession(phone)) {
+            clearSession(phone);
+            await reply(phone, "Registro cancelado.");
         } else {
-            reply(ctx, "Nenhum registro em andamento.");
+            await reply(phone, "Nenhum registro em andamento.");
         }
-        return { replies: ctx.replies };
+        return;
     }
 
     if (command === "listar") {
-        await sendList(ctx);
-        return { replies: ctx.replies };
-    }
-
-    const deleteCmd = parseDeleteCommand(message);
-    if (deleteCmd) {
-        await handleDelete(ctx, deleteCmd);
-        return { replies: ctx.replies };
+        await sendList(phone);
+        return;
     }
 
     if (command === "mes") {
-        await sendPeriodReport(ctx, { periodo: "mes_atual" });
-        return { replies: ctx.replies };
+        await sendPeriodReport(phone, { periodo: "mes_atual" });
+        return;
     }
 
     const query = parseQuery(message);
     if (query?.type === "periodo") {
-        await sendPeriodReport(ctx, query);
-        return { replies: ctx.replies };
+        await sendPeriodReport(phone, query);
+        return;
     }
 
     if (command === "novo" || command === "gasto") {
-        startSession(resolvedUserId);
-        reply(ctx, "Vamos registrar um gasto.");
-        askCurrentStep(ctx);
-        return { replies: ctx.replies };
+        startSession(phone);
+        await reply(phone, "Vamos registrar um gasto.");
+        await askCurrentStep(phone);
+        return;
     }
 
-    if (getSession(resolvedUserId)) {
-        await handleStepAnswer(ctx, message);
-        return { replies: ctx.replies };
+    if (getSession(phone)) {
+        await handleStepAnswer(phone, message);
+        return;
     }
 
-    reply(
-        ctx,
+    await reply(
+        phone,
         "Olá! Envie *novo* para registrar um gasto, *mes* para ver o total do mês, ou *ajuda* para ver os comandos."
     );
-
-    return { replies: ctx.replies };
 }
 
 function extractMessages(body) {
@@ -427,21 +386,14 @@ async function handleWebhook(body) {
     const messages = extractMessages(body);
 
     for (const { remoteJid, text, fromMe } of messages) {
-        if (remoteJid.endsWith("@g.us")) continue;
-
-        const userId = phoneFromJid(remoteJid);
         console.log(`[WhatsApp] ${remoteJid}${fromMe ? " (self)" : ""}: ${text}`);
-
         try {
-            const { replies } = await handleUserMessage(userId, text, { requireAuth: true, fromMe });
-
-            for (const message of replies) {
-                await sendText(userId, message);
-            }
+            await handleMessage(remoteJid, text, fromMe);
         } catch (err) {
             console.error("[WhatsApp] Erro ao processar mensagem:", err);
+            const phone = phoneFromJid(remoteJid);
             try {
-                await sendText(userId, "Ocorreu um erro ao processar sua mensagem. Tente novamente.");
+                await reply(phone, "Ocorreu um erro ao processar sua mensagem. Tente novamente.");
             } catch (sendErr) {
                 console.error("[WhatsApp] Erro ao enviar resposta:", sendErr);
             }
@@ -449,4 +401,4 @@ async function handleWebhook(body) {
     }
 }
 
-module.exports = { handleUserMessage, handleWebhook };
+module.exports = { handleWebhook };

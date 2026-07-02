@@ -1,7 +1,0 @@
-[build]
-buildCommand = "npm ci --ignore-scripts && npx prisma generate"
-
-[deploy]
-startCommand = "npx prisma migrate deploy && npm start"
-restartPolicyType = "ON_FAILURE"
-restartPolicyMaxRetries = 3
