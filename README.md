@@ -1,112 +1,93 @@
-# Account — Controle de Gastos via WhatsApp
+# Account — Controle de Gastos
 
-API Node.js para registrar, consultar e acompanhar gastos pessoais, com integração **WhatsApp** via **Evolution API**. Os dados ficam no **PostgreSQL** (Neon).
+Sistema pessoal para registrar, consultar e excluir gastos. Você interage pelo **WhatsApp** (Evolution API) ou por uma **interface web** em Next.js. Os dados ficam no **PostgreSQL** (Neon).
 
 ## Funcionalidades
 
-- Registrar gastos pelo WhatsApp (fluxo passo a passo)
+- Registro de gastos em fluxo conversacional (WhatsApp ou web)
 - Compras parceladas: `01/12` cria automaticamente os lançamentos dos meses seguintes
 - Consultas em linguagem natural: *"Quanto gastei no mês?"*
+- Exclusão de gastos e parcelas agrupadas por `grupoId`
 - API REST para criar, listar e excluir gastos
 - Cartões e tags pré-definidos com opção **Outro**
-- Acesso restrito ao seu número de telefone
+- WhatsApp restrito ao número configurado em `MEU_TELEFONE`
 
 ## Stack
 
-| Tecnologia | Uso |
-|------------|-----|
-| Node.js + Express | API e webhook |
-| Prisma + PostgreSQL | Banco de dados (Neon) |
-| Evolution API | WhatsApp (Docker) |
-| ngrok | URL pública para webhook (dev) |
-
-## Pré-requisitos
-
-- [Node.js](https://nodejs.org/) 18+ (recomendado 20+)
-- [Docker](https://www.docker.com/) e Docker Compose
-- [ngrok](https://ngrok.com/) (desenvolvimento local)
-- Conta [Neon](https://neon.tech/) ou outro PostgreSQL
+| Camada | Tecnologia |
+|--------|------------|
+| Backend | Node.js 22+, Express 5 |
+| Banco | Prisma 7 + PostgreSQL (Neon) |
+| WhatsApp | Evolution API (Docker) |
+| Frontend | Next.js 16, React 19, Tailwind CSS 4 |
+| Dev tunnel | ngrok (webhook local) |
 
 ## Início rápido
 
-### 1. Clonar e instalar
+### 1. Backend
 
 ```bash
 git clone <seu-repositorio>
-cd account
+cd accountapp
 npm install
-```
-
-### 2. Configurar variáveis de ambiente
-
-```bash
 cp .env.example .env
+# edite .env com suas credenciais
+npx prisma migrate deploy
+npm run dev
 ```
 
-Edite o `.env` com suas credenciais. Veja [docs/DOCUMENTACAO.md](./docs/DOCUMENTACAO.md#variáveis-de-ambiente).
+API em `http://localhost:3001`.
 
-### 3. Banco de dados
+### 2. Frontend (opcional)
 
 ```bash
-npx prisma migrate deploy
-# ou em dev:
-npx prisma migrate dev
+cd frontend
+npm install
+cp .env.local.example .env.local
+npm run dev -- --port 3040
 ```
 
-### 4. Subir Evolution API (WhatsApp)
+Abra `http://127.0.0.1:3040`.
+
+### 3. WhatsApp (opcional)
 
 ```bash
 npm run evolution:up
 npm run evolution:instance
 ```
 
-Escaneie o QR Code em [http://localhost:8080/manager](http://localhost:8080/manager)  
-API Key Global: valor de `EVOLUTION_API_KEY` no `.env`
+Escaneie o QR Code em [http://localhost:8080/manager](http://localhost:8080/manager).
 
-### 5. Subir a API
-
-```bash
-npm run dev
-```
-
-Servidor em `http://localhost:3001`
-
-### 6. Expor webhook com ngrok
-
-Em outro terminal:
+Em outro terminal, exponha o webhook:
 
 ```bash
 ngrok http 3001
 ```
 
-Copie a URL HTTPS gerada e atualize no `.env`:
-
-```env
-WEBHOOK_PUBLIC_URL=https://sua-url.ngrok-free.dev
-```
-
-Configure o webhook na Evolution:
+Atualize `WEBHOOK_PUBLIC_URL` no `.env` e configure:
 
 ```bash
 npm run evolution:webhook
 ```
 
-### 7. Testar
+Envie **`novo`** no WhatsApp conectado para testar.
 
-- API: `curl http://localhost:3001/gastos`
-- Webhook: `curl http://localhost:3001/webhook/whatsapp`
-- WhatsApp: envie **`novo`** para o número conectado
-
-## Comandos npm
+## Comandos npm (raiz)
 
 | Script | Descrição |
 |--------|-----------|
-| `npm run dev` | Inicia API com nodemon |
+| `npm run dev` | API com nodemon |
+| `npm start` | API em produção |
+| `npm run deploy:migrate` | Aplica migrations no deploy |
+| `npm run backfill:grupo-id` | Agrupa parcelas antigas sem `grupoId` |
 | `npm run evolution:up` | Sobe Evolution API (Docker) |
 | `npm run evolution:instance` | Cria instância WhatsApp |
 | `npm run evolution:webhook` | Configura webhook na Evolution |
+| `npm run evolution:prod` | Stack completa em produção (VPS) |
 
-## Comandos WhatsApp
+## Comandos do chat
+
+Funcionam no WhatsApp e na interface web:
 
 | Comando | Ação |
 |---------|------|
@@ -114,6 +95,8 @@ npm run evolution:webhook
 | `listar` | Últimos 5 gastos |
 | `mes` | Total do mês atual |
 | `Quanto gastei no mês?` | Resumo do mês |
+| `excluir gasto01` | Remove gasto (e parcelas do grupo) |
+| `excluir todas gasto01` | Remove parcelas antigas sem grupo |
 | `cancelar` | Cancela registro em andamento |
 | `ajuda` | Lista comandos |
 
@@ -123,64 +106,52 @@ npm run evolution:webhook
 |--------|------|-----------|
 | `GET` | `/gastos` | Lista gastos |
 | `POST` | `/gastos` | Cria gasto(s) |
-| `DELETE` | `/gastos/:id` | Remove gasto |
-| `GET` | `/webhook/whatsapp` | Health check webhook |
-| `POST` | `/webhook/whatsapp` | Webhook Evolution |
+| `DELETE` | `/gastos/:id` | Remove gasto (`?todasParcelas=true` para legado) |
+| `POST` | `/chat/message` | Chat web — retorna `{ replies: string[] }` |
+| `GET` | `/webhook/whatsapp` | Health check do webhook |
+| `POST` | `/webhook/whatsapp` | Webhook da Evolution |
 
-Detalhes em [docs/DOCUMENTACAO.md](./docs/DOCUMENTACAO.md#api-rest).
+Detalhes em [docs/DOCUMENTACAO.md](./docs/DOCUMENTACAO.md).
 
 ## Estrutura do projeto
 
 ```
-account/
+accountapp/
 ├── src/
-│   ├── serve.js              # Express — rotas HTTP
-│   ├── prisma.js             # Cliente Prisma
+│   ├── serve.js                 # Express — rotas HTTP
+│   ├── prisma.js                # Cliente Prisma
 │   └── services/
-│       ├── conversation.js   # Fluxo WhatsApp
-│       ├── gastoService.js   # CRUD e parcelas
-│       ├── evolution.js      # Envio de mensagens
-│       ├── options.js        # Cartões, tags, parcelas
-│       └── queryParser.js    # Consultas naturais
+│       ├── conversation.js      # Fluxo conversacional (WhatsApp + web)
+│       ├── gastoService.js      # CRUD, parcelas e grupoId
+│       ├── evolution.js         # Envio de mensagens WhatsApp
+│       ├── options.js           # Cartões, tags, parcelas
+│       └── queryParser.js       # Consultas em linguagem natural
+├── frontend/                    # Interface web (Next.js)
+│   └── src/
+│       ├── app/page.tsx         # Chat principal
+│       ├── components/          # UI do chat
+│       └── lib/                 # Parser de menus
 ├── prisma/
-│   └── schema.prisma         # Modelo Gasto
+│   └── schema.prisma            # Modelo Gasto
 ├── scripts/
 │   ├── create-evolution-instance.sh
-│   └── set-evolution-webhook.sh
-├── docker-compose.yml        # Evolution + Postgres + Redis
-├── .env.example
+│   ├── set-evolution-webhook.sh
+│   └── backfill-grupo-id.js
+├── docker-compose.yml
+├── docker-compose.prod.yml
 └── docs/
-    └── DOCUMENTACAO.md       # Documentação completa
+    ├── DOCUMENTACAO.md          # Referência completa
+    ├── FRONTEND.md              # Guia do frontend
+    └── DEPLOY.md                # Deploy em produção
 ```
 
-## Deploy
+## Documentação
 
-Guia completo de deploy em produção:
-
-**[docs/DEPLOY.md](./docs/DEPLOY.md)**
-
-Resumo rápido:
-
-1. **Neon** — banco já na cloud ✅
-2. **Railway** — deploy da API (`git push` + variáveis de ambiente)
-3. **VPS** — Evolution API (WhatsApp 24h)
-4. **`npm run evolution:webhook`** — apontar para URL do Railway
-
-## Documentação completa
-
-Toda a documentação detalhada está em:
-
-**[docs/DOCUMENTACAO.md](./docs/DOCUMENTACAO.md)**
-
-Inclui:
-
-- Arquitetura do sistema
-- Fluxo WhatsApp passo a passo
-- Parcelas automáticas
-- Variáveis de ambiente
-- Troubleshooting (ngrok, webhook, conexão)
-- Modelo de dados
-- Deploy em produção
+| Documento | Conteúdo |
+|-----------|----------|
+| [docs/DOCUMENTACAO.md](./docs/DOCUMENTACAO.md) | Instalação, variáveis, WhatsApp, API, modelo de dados |
+| [docs/FRONTEND.md](./docs/FRONTEND.md) | Interface web, componentes, variáveis |
+| [docs/DEPLOY.md](./docs/DEPLOY.md) | Railway, VPS, ngrok, checklist |
 
 ## Licença
 

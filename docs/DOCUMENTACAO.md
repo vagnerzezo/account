@@ -1,6 +1,6 @@
 # Documentação — Account (Controle de Gastos)
 
-Documentação completa do projeto: instalação, configuração, WhatsApp, API, parcelas e solução de problemas.
+Referência completa do projeto: instalação, configuração, WhatsApp, interface web, API, parcelas e solução de problemas.
 
 ---
 
@@ -13,27 +13,29 @@ Documentação completa do projeto: instalação, configuração, WhatsApp, API,
 5. [Variáveis de ambiente](#variáveis-de-ambiente)
 6. [Banco de dados (Prisma + Neon)](#banco-de-dados-prisma--neon)
 7. [Evolution API (WhatsApp)](#evolution-api-whatsapp)
-8. [ngrok e webhook](#ngrok-e-webhook)
-9. [WhatsApp — comandos e fluxos](#whatsapp--comandos-e-fluxos)
-10. [Parcelas automáticas](#parcelas-automáticas)
-11. [Consultas e filtros](#consultas-e-filtros)
-12. [API REST](#api-rest)
-13. [Modelo de dados](#modelo-de-dados)
-14. [Estrutura de código](#estrutura-de-código)
-15. [Deploy em produção](#deploy-em-produção)
-16. [Troubleshooting](#troubleshooting)
+8. [Interface web (Next.js)](#interface-web-nextjs)
+9. [ngrok e webhook](#ngrok-e-webhook)
+10. [Comandos e fluxos conversacionais](#comandos-e-fluxos-conversacionais)
+11. [Parcelas automáticas](#parcelas-automáticas)
+12. [Consultas e filtros](#consultas-e-filtros)
+13. [API REST](#api-rest)
+14. [Modelo de dados](#modelo-de-dados)
+15. [Estrutura de código](#estrutura-de-código)
+16. [Deploy em produção](#deploy-em-produção)
+17. [Troubleshooting](#troubleshooting)
 
 ---
 
 ## Visão geral
 
-O **Account** é um sistema pessoal de controle de gastos. Você registra despesas pelo **WhatsApp** ou pela **API REST**, e tudo é salvo no **PostgreSQL**.
+O **Account** é um sistema pessoal de controle de gastos. Você registra despesas pelo **WhatsApp**, pela **interface web** ou pela **API REST**. Tudo é salvo no **PostgreSQL**.
 
 Casos de uso principais:
 
-- Registrar uma compra no cartão em segundos pelo celular
+- Registrar uma compra no cartão em segundos pelo celular ou navegador
 - Compras parceladas criam lançamentos futuros automaticamente
 - Consultar quanto gastou no mês com uma pergunta simples
+- Excluir gastos individuais ou todas as parcelas de um grupo
 - Visualizar dados no Prisma Studio ou via API
 
 ---
@@ -41,29 +43,27 @@ Casos de uso principais:
 ## Arquitetura
 
 ```
-┌─────────────┐     mensagem      ┌──────────────────┐
-│  WhatsApp   │ ───────────────►  │  Evolution API   │
-│  (você)     │                   │  (Docker :8080)  │
-└─────────────┘                   └────────┬─────────┘
-                                           │ webhook POST
-                                           ▼
-┌─────────────┐     túnel HTTPS   ┌──────────────────┐
-│   ngrok     │ ◄───────────────  │  Express :3001   │
-│  (público)  │ ───────────────►  │  /webhook/...    │
-└─────────────┘                   └────────┬─────────┘
-                                           │ Prisma
-                                           ▼
-                                  ┌──────────────────┐
-                                  │  PostgreSQL      │
-                                  │  (Neon cloud)    │
-                                  └──────────────────┘
+┌─────────────┐                    ┌──────────────────┐
+│  WhatsApp   │ ──► Evolution API  │  Express :3001   │
+└─────────────┘    (Docker :8080)  │                  │
+                                   │  /webhook/...    │
+┌─────────────┐   POST /chat/msg   │  /gastos         │
+│  Next.js    │ ─────────────────► │  /chat/message   │
+│  :3040      │                    └────────┬─────────┘
+└─────────────┘                             │ Prisma
+                                            ▼
+                                   ┌──────────────────┐
+                                   │  PostgreSQL      │
+                                   │  (Neon cloud)    │
+                                   └──────────────────┘
 ```
 
 ### Componentes
 
 | Componente | Porta | Função |
 |------------|-------|--------|
-| Express (`src/serve.js`) | 3001 | API REST + webhook WhatsApp |
+| Express (`src/serve.js`) | 3001 | API REST + webhook + chat web |
+| Next.js (`frontend/`) | 3040 | Interface de chat no navegador |
 | Evolution API | 8080 | Conexão com WhatsApp |
 | PostgreSQL (Neon) | 5432 | Armazena gastos |
 | ngrok | — | Expõe localhost na internet (dev) |
@@ -74,25 +74,24 @@ Casos de uso principais:
 
 ### Software
 
-- **Node.js** 18 ou superior
+- **Node.js** 22+ (backend) e 20+ (frontend)
 - **npm** 9+
 - **Docker Desktop** (para Evolution API)
-- **ngrok** — `brew install ngrok` (macOS)
-- Conta gratuita em [ngrok.com](https://ngrok.com)
+- **ngrok** — `brew install ngrok` (macOS), apenas para WhatsApp em dev local
 
 ### Contas / serviços
 
 - **Neon** ou outro PostgreSQL — [https://neon.tech](https://neon.tech)
-- Número de WhatsApp para conectar na Evolution
+- Número de WhatsApp para conectar na Evolution (opcional)
 
 ---
 
 ## Instalação passo a passo
 
-### 1. Dependências Node
+### 1. Dependências Node (backend)
 
 ```bash
-cd account
+cd accountapp
 npm install
 ```
 
@@ -118,41 +117,119 @@ Em desenvolvimento, se alterar o schema:
 npx prisma migrate dev --name descricao_da_mudanca
 ```
 
-### 4. Evolution API (Docker)
+### 4. Iniciar API
+
+```bash
+npm run dev
+```
+
+Deve aparecer: `Servidor rodando na porta 3001`
+
+### 5. Frontend (opcional)
+
+```bash
+cd frontend
+npm install
+cp .env.local.example .env.local
+npm run dev -- --port 3040
+```
+
+Abra [http://127.0.0.1:3040](http://127.0.0.1:3040).
+
+### 6. Evolution API (opcional — WhatsApp)
 
 ```bash
 npm run evolution:up
-```
-
-Isso sobe três containers:
-
-- `evolution-api` — API WhatsApp na porta **8080**
-- `evolution-postgres` — banco interno da Evolution
-- `evolution-redis` — cache da Evolution
-
-Verifique:
-
-```bash
-docker ps
-curl http://localhost:8080
-```
-
-### 5. Criar instância WhatsApp
-
-```bash
 npm run evolution:instance
 ```
 
-### 6. Conectar WhatsApp (QR Code)
+Abra [http://localhost:8080/manager](http://localhost:8080/manager) e escaneie o QR Code.
 
-Abra no navegador:
+### 7. ngrok e webhook (dev local)
 
-- **Manager:** [http://localhost:8080/manager](http://localhost:8080/manager)
-- **QR Code direto:** [http://localhost:8080/instance/connect/account](http://localhost:8080/instance/connect/account)
+```bash
+ngrok http 3001
+```
 
-**API Key Global** no Manager = valor de `EVOLUTION_API_KEY` no `.env`.
+Atualize `WEBHOOK_PUBLIC_URL` no `.env` e execute:
 
-No celular: WhatsApp → **Aparelhos conectados** → **Conectar aparelho** → escaneie o QR.
+```bash
+npm run evolution:webhook
+```
+
+### 8. Testar
+
+```bash
+curl http://localhost:3001/gastos
+curl -X POST http://localhost:3001/chat/message \
+  -H "Content-Type: application/json" \
+  -d '{"text":"ajuda","sessionId":"test"}'
+```
+
+No WhatsApp ou na web, envie: **`novo`**
+
+---
+
+## Variáveis de ambiente
+
+### Backend (`.env`)
+
+| Variável | Obrigatória | Descrição | Exemplo |
+|----------|-------------|-----------|---------|
+| `DATABASE_URL` | Sim | Connection string PostgreSQL (pooler) | `postgresql://user:pass@host/db?sslmode=require` |
+| `DIRECT_DATABASE_URL` | Sim* | URL direta (migrations Prisma) | Mesma do Neon sem pooler |
+| `PORT` | Não | Porta do Express | `3001` |
+| `EVOLUTION_URL` | Sim† | URL da Evolution API | `http://localhost:8080` |
+| `EVOLUTION_API_KEY` | Sim† | Chave global da Evolution | `account-dev-key-2026` |
+| `EVOLUTION_INSTANCE` | Sim† | Nome da instância WhatsApp | `account` |
+| `WEBHOOK_PUBLIC_URL` | Sim† | URL pública HTTPS (sem `/` no final) | `https://xxx.ngrok-free.dev` |
+| `MEU_TELEFONE` | Sim† | Seu número (só dígitos, com DDI) | `5511999999999` |
+
+\* Necessária para `prisma migrate` com Neon.  
+† Obrigatórias apenas se usar WhatsApp.
+
+### Frontend (`frontend/.env.local`)
+
+| Variável | Descrição | Padrão |
+|----------|-----------|--------|
+| `NEXT_PUBLIC_API_BASE_URL` | URL da API | `http://localhost:3001` |
+
+---
+
+## Banco de dados (Prisma + Neon)
+
+### Comandos úteis
+
+```bash
+npx prisma migrate deploy    # aplicar migrations
+npx prisma studio            # interface visual
+npm run backfill:grupo-id    # agrupar parcelas antigas
+```
+
+### IDs
+
+| Tipo | Formato | Exemplo |
+|------|---------|---------|
+| Gasto | `gasto` + sequencial | `gasto01`, `gasto02` |
+| Grupo de parcelas | `grp` + sequencial | `grp01`, `grp02` |
+
+---
+
+## Evolution API (WhatsApp)
+
+### Scripts npm
+
+```bash
+npm run evolution:up        # docker compose up -d
+npm run evolution:instance  # POST /instance/create
+npm run evolution:webhook   # POST /webhook/set/{instance}
+```
+
+### Conectar WhatsApp
+
+1. Abra [http://localhost:8080/manager](http://localhost:8080/manager)
+2. API Key = valor de `EVOLUTION_API_KEY` no `.env`
+3. Escaneie o QR Code no celular
 
 Confirme conexão:
 
@@ -163,140 +240,17 @@ curl http://localhost:8080/instance/connectionState/account \
 
 Resposta esperada: `"state": "open"`
 
-### 7. Iniciar API
-
-```bash
-npm run dev
-```
-
-Deve aparecer: `Servidor rodando na porta 3001`
-
-### 8. ngrok (URL pública)
-
-Em **outro terminal**:
-
-```bash
-ngrok http 3001
-```
-
-Copie a URL `Forwarding`, exemplo:
-
-```
-https://bottom-mustang-unsmooth.ngrok-free.dev -> http://localhost:3001
-```
-
-Atualize o `.env`:
-
-```env
-WEBHOOK_PUBLIC_URL=https://bottom-mustang-unsmooth.ngrok-free.dev
-```
-
-> **Importante:** a porta do ngrok deve ser **igual** ao `PORT` no `.env`.
-
-### 9. Configurar webhook
-
-```bash
-npm run evolution:webhook
-```
-
-### 10. Testar
-
-```bash
-# API local
-curl http://localhost:3001/gastos
-
-# Webhook via ngrok
-curl https://SUA-URL.ngrok-free.dev/webhook/whatsapp
-
-# WhatsApp
-# Envie: novo
-```
-
 ---
 
-## Variáveis de ambiente
+## Interface web (Next.js)
 
-| Variável | Obrigatória | Descrição | Exemplo |
-|----------|-------------|-----------|---------|
-| `DATABASE_URL` | Sim | Connection string PostgreSQL (pooler) | `postgresql://user:pass@host/db?sslmode=require` |
-| `DIRECT_DATABASE_URL` | Sim* | URL direta (migrations Prisma) | Mesma do Neon sem pooler |
-| `PORT` | Não | Porta do Express | `3001` |
-| `EVOLUTION_URL` | Sim | URL da Evolution API | `http://localhost:8080` |
-| `EVOLUTION_API_KEY` | Sim | Chave global da Evolution | `account-dev-key-2026` |
-| `EVOLUTION_INSTANCE` | Sim | Nome da instância WhatsApp | `account` |
-| `WEBHOOK_PUBLIC_URL` | Sim | URL pública do ngrok (sem `/` no final) | `https://xxx.ngrok-free.dev` |
-| `MEU_TELEFONE` | Sim | Seu número (só dígitos, com DDI) | `5551994928080` |
+O frontend em `frontend/` reutiliza `conversation.js` via `POST /chat/message`.
 
-\* Necessária para `prisma migrate` com Neon.
+- Cada navegador tem um `sessionId` único em `localStorage`
+- Menus numerados (cartão, tag) viram botões clicáveis
+- Sem restrição de telefone — qualquer visitante pode usar o chat web
 
-### Chaves da Evolution — diferença
-
-| Chave | Onde obter | Uso |
-|-------|------------|-----|
-| **API Key Global** (`EVOLUTION_API_KEY`) | Você define no `.env` e no Docker | Manager, scripts, envio de mensagens |
-| **Hash da instância** | Retornado ao criar instância (`AA0A2D2D-...`) | Token alternativo só para aquela instância |
-
-Para este projeto, use a **API Key Global** em todos os lugares.
-
----
-
-## Banco de dados (Prisma + Neon)
-
-### Modelo `Gasto`
-
-Ver [Modelo de dados](#modelo-de-dados).
-
-### Comandos úteis
-
-```bash
-# Aplicar migrations
-npx prisma migrate deploy
-
-# Interface visual
-npx prisma studio
-
-# Reset (CUIDADO — apaga dados)
-npx prisma migrate reset
-```
-
-### IDs dos gastos
-
-Gerados sequencialmente: `gasto01`, `gasto02`, `gasto03`...
-
----
-
-## Evolution API (WhatsApp)
-
-### Docker Compose
-
-Arquivo: `docker-compose.yml`
-
-Imagem oficial: `evoapicloud/evolution-api:v2.3.7`
-
-### Scripts npm
-
-```bash
-npm run evolution:up        # docker compose up -d
-npm run evolution:instance  # POST /instance/create
-npm run evolution:webhook   # POST /webhook/set/{instance}
-```
-
-### Comandos Docker manuais
-
-```bash
-docker compose up -d          # subir
-docker compose down           # parar
-docker compose logs -f evolution-api   # logs
-docker compose restart evolution-api   # reiniciar
-```
-
-### Reconectar WhatsApp
-
-Se `connectionState` retornar `"connecting"` ou `"close"`:
-
-1. Abra [http://localhost:8080/manager](http://localhost:8080/manager)
-2. Escaneie o QR Code novamente
-3. Confirme `"state": "open"`
+Guia detalhado: [FRONTEND.md](./FRONTEND.md)
 
 ---
 
@@ -308,16 +262,6 @@ Se `connectionState` retornar `"connecting"` ou `"close"`:
 ngrok http PORT  ===  PORT no .env  ===  porta do Express
 ```
 
-Exemplo correto:
-
-```env
-PORT=3001
-```
-
-```bash
-ngrok http 3001
-```
-
 ### Atualizar webhook após reiniciar ngrok
 
 A URL do ngrok **muda** a cada reinício (plano gratuito).
@@ -326,30 +270,25 @@ A URL do ngrok **muda** a cada reinício (plano gratuito).
 2. Atualize `WEBHOOK_PUBLIC_URL` no `.env`
 3. Execute: `npm run evolution:webhook`
 
-### Verificar webhook configurado
-
-```bash
-curl http://localhost:8080/webhook/find/account \
-  -H "apikey: SUA_EVOLUTION_API_KEY"
-```
-
-A URL deve apontar para sua URL ngrok atual, **não** para URLs de exemplo.
-
 ---
 
-## WhatsApp — comandos e fluxos
+## Comandos e fluxos conversacionais
 
-### Comandos disponíveis
+Disponíveis no **WhatsApp** e na **interface web**.
+
+### Comandos
 
 | Comando | Descrição |
 |---------|-----------|
 | `novo` ou `gasto` | Inicia registro de gasto |
-| `listar` | Mostra os últimos 5 gastos |
+| `listar` | Últimos 5 gastos |
 | `mes` | Resumo do mês atual |
 | `Quanto gastei no mês?` | Resumo do mês (linguagem natural) |
 | `Quanto gastei no mês passado?` | Resumo do mês anterior |
-| `Quanto gastei em gasolina?` | Filtro por tag no mês |
-| `Quanto gastei no Nubank?` | Filtro por cartão no mês |
+| `Quanto gastei em gasolina?` | Filtro por tag |
+| `Quanto gastei no Nubank?` | Filtro por cartão |
+| `excluir gasto01` | Remove gasto e parcelas do grupo |
+| `excluir todas gasto01` | Remove parcelas antigas sem `grupoId` |
 | `cancelar` | Cancela registro em andamento |
 | `ajuda` | Lista comandos |
 
@@ -358,11 +297,10 @@ A URL deve apontar para sua URL ngrok atual, **não** para URLs de exemplo.
 Ordem das perguntas:
 
 1. **Valor** — valor de cada parcela (ex: `150` ou `89,90`)
-2. **Descrição** — ou `pular`
+2. **Tag** — menu numerado
 3. **Cartão** — menu numerado
 4. **Parcela** — formato `01/12` (ver seção parcelas)
 5. **Responsável** — nome livre
-6. **Tag** — menu numerado
 
 ### Cartões pré-definidos
 
@@ -376,8 +314,6 @@ Ordem das perguntas:
 7. Outro  → pede para digitar
 ```
 
-Responda com o **número** ou **nome** (ex: `2` ou `Nu`).
-
 ### Tags pré-definidas
 
 ```
@@ -390,13 +326,9 @@ Responda com o **número** ou **nome** (ex: `2` ou `Nu`).
 7. Outro  → pede para digitar
 ```
 
-### Chat "Você" (mensagem para si mesmo)
+### Segurança (WhatsApp)
 
-O bot funciona no chat **"Você"** do WhatsApp. Mensagens enviadas para si mesmo são tratadas corretamente.
-
-### Segurança
-
-Apenas o número configurado em `MEU_TELEFONE` pode usar o bot. Outros números são ignorados.
+Apenas o número em `MEU_TELEFONE` pode usar o bot. Outros números são ignorados. O chat web não aplica essa restrição.
 
 ---
 
@@ -419,29 +351,19 @@ O valor informado é o **valor de cada parcela** (o que cai no cartão todo mês
 
 - Valor: `100`
 - Parcela: `01/12`
-- Resultado: 12 gastos de R$ 100,00
-- Total: R$ 1.200,00
+- Resultado: 12 gastos de R$ 100,00 com o mesmo `grupoId`
 - Datas: mês atual + 11 meses seguintes
 
-### Confirmação no WhatsApp
+### Exclusão de parcelas
 
-```
-✅ 12 gastos criados!
-Parcelas: 01/12 → 12/12
-
-Valor/parcela: R$ 100,00
-Total: R$ 1.200,00
-IDs: gasto02 → gasto13
-Meses: jul. de 2026 → jun. de 2027
-```
+- Gastos com `grupoId`: `excluir gasto01` remove **todas** as parcelas do grupo
+- Gastos antigos sem `grupoId`: use `excluir todas gasto01` ou `DELETE /gastos/:id?todasParcelas=true`
 
 ---
 
 ## Consultas e filtros
 
 ### Resumo do mês
-
-Perguntas reconhecidas:
 
 - `Quanto gastei no mês?`
 - `total do mes`
@@ -469,7 +391,7 @@ Base URL: `http://localhost:3001`
 
 ### `GET /gastos`
 
-Lista todos os gastos (ordenados por `criadoEm` desc, limite padrão 10 na listagem interna; esta rota retorna todos via `listGastos`).
+Lista gastos (ordenados por `criadoEm` desc, limite interno 10 na listagem via serviço; esta rota retorna conforme `listGastos`).
 
 ```bash
 curl http://localhost:3001/gastos
@@ -479,14 +401,11 @@ curl http://localhost:3001/gastos
 
 Cria um ou mais gastos.
 
-**Campos:**
-
 | Campo | Tipo | Obrigatório | Descrição |
 |-------|------|-------------|-----------|
 | `valor` ou `valorTotal` | number | Sim | Valor de cada parcela |
 | `cartao` | string | Sim | Nome do cartão |
 | `responsavel` | string | Sim | Responsável |
-| `descricao` | string | Não | Descrição |
 | `tag` | string | Não | Tag/categoria |
 | `parcela` ou `quantidadeParcelas` | string | Não | Default `01/01` |
 | `data` ou `dataCompra` | ISO date | Não | Data da compra |
@@ -498,10 +417,9 @@ curl -X POST http://localhost:3001/gastos \
   -H "Content-Type: application/json" \
   -d '{
     "valor": 89.90,
-    "descricao": "Uber",
     "cartao": "Nu",
     "responsavel": "Vagner",
-    "tag": "transporte",
+    "tag": "comida",
     "parcela": "01/01"
   }'
 ```
@@ -513,7 +431,6 @@ curl -X POST http://localhost:3001/gastos \
   -H "Content-Type: application/json" \
   -d '{
     "valor": 100,
-    "descricao": "Notebook",
     "cartao": "Bradesco",
     "responsavel": "Vagner",
     "tag": "carro",
@@ -521,19 +438,32 @@ curl -X POST http://localhost:3001/gastos \
   }'
 ```
 
-Resposta com múltiplos gastos:
-
-```json
-{
-  "quantidade": 12,
-  "gastos": [ ... ]
-}
-```
-
 ### `DELETE /gastos/:id`
 
 ```bash
+# Remove gasto (e grupo de parcelas, se houver grupoId)
 curl -X DELETE http://localhost:3001/gastos/gasto01
+
+# Parcelas antigas sem grupoId
+curl -X DELETE "http://localhost:3001/gastos/gasto01?todasParcelas=true"
+```
+
+### `POST /chat/message`
+
+Chat web — mesma lógica do WhatsApp.
+
+```bash
+curl -X POST http://localhost:3001/chat/message \
+  -H "Content-Type: application/json" \
+  -d '{"text":"ajuda","sessionId":"minha-sessao"}'
+```
+
+Resposta:
+
+```json
+{
+  "replies": ["*Comandos disponíveis:*\n• *novo* — registrar um gasto\n..."]
+}
 ```
 
 ### Webhook WhatsApp
@@ -552,7 +482,7 @@ POST /webhook/whatsapp   # recebe eventos da Evolution
 | Campo | Tipo | Descrição |
 |-------|------|-----------|
 | `id` | String (PK) | Ex: `gasto01` |
-| `descricao` | String? | Descrição livre |
+| `grupoId` | String? | Agrupa parcelas (`grp01`, `grp02`…) |
 | `tag` | String? | Categoria |
 | `valor` | Decimal(10,2) | Valor da parcela |
 | `parcela` | String | Ex: `01/12`, `01/01` |
@@ -561,7 +491,7 @@ POST /webhook/whatsapp   # recebe eventos da Evolution
 | `responsavel` | String | Quem fez a compra |
 | `criadoEm` | DateTime | Quando foi registrado |
 
-Schema Prisma: `prisma/schema.prisma`
+Schema: `prisma/schema.prisma`
 
 ---
 
@@ -570,18 +500,23 @@ Schema Prisma: `prisma/schema.prisma`
 ```
 src/
 ├── serve.js
-│   └── Rotas Express (API + webhook)
+│   └── Rotas Express (API + webhook + chat)
 ├── prisma.js
 │   └── Cliente Prisma com adapter PG
 └── services/
-    ├── conversation.js   # State machine WhatsApp, comandos
-    ├── gastoService.js   # createGasto, createGastosParcelados, consultas
+    ├── conversation.js   # State machine — WhatsApp e web
+    ├── gastoService.js   # createGasto, parcelas, grupoId, delete
     ├── evolution.js      # sendText via Evolution API
     ├── options.js        # CARTOES, TAGS, parseParcela
     └── queryParser.js    # "Quanto gastei no mês?" → filtro
+
+frontend/src/
+├── app/page.tsx          # Chat web
+├── components/           # UI
+└── lib/parseOptionsMenu.ts
 ```
 
-### Fluxo do webhook
+### Fluxo do webhook (WhatsApp)
 
 1. Evolution envia `POST /webhook/whatsapp` com evento `messages.upsert`
 2. `conversation.js` extrai texto da mensagem
@@ -589,87 +524,60 @@ src/
 4. Executa comando ou avança passo do registro
 5. Responde via `evolution.js` → `sendText`
 
+### Fluxo do chat web
+
+1. Frontend envia `POST /chat/message` com `text` e `sessionId`
+2. `handleUserMessage(sessionId, text)` usa a mesma state machine
+3. Respostas acumuladas em `replies[]` e retornadas no JSON
+
 ---
 
 ## Deploy em produção
 
+Guia passo a passo: [DEPLOY.md](./DEPLOY.md)
+
 ### Checklist
 
-- [ ] Deploy do Express (Railway, Render, VPS)
-- [ ] `DATABASE_URL` configurada no ambiente
-- [ ] Domínio fixo ou ngrok pago (URL estável)
-- [ ] Evolution API em VPS com Docker
+- [ ] API no Railway/Render/VPS com `DATABASE_URL`
+- [ ] Frontend na Vercel com `NEXT_PUBLIC_API_BASE_URL`
+- [ ] Evolution API em VPS (WhatsApp 24h)
 - [ ] Webhook apontando para URL de produção
 - [ ] `MEU_TELEFONE` configurado
-- [ ] Nunca commitar `.env` no Git
-
-### Opção recomendada (dev/pessoal)
-
-| Serviço | Onde |
-|---------|------|
-| Express + webhook | Railway / Render |
-| PostgreSQL | Neon (já configurado) |
-| Evolution API | VPS ou máquina local sempre ligada |
-| URL pública | Domínio do Railway ou ngrok pago |
-
-### Variáveis no deploy
-
-Configure no painel do provedor as mesmas variáveis do `.env.example`.
+- [ ] `.env` **não** commitado no Git
 
 ---
 
 ## Troubleshooting
 
+### Frontend: "Ocorreu um erro ao falar com a API"
+
+- Backend rodando? `curl http://localhost:3001/gastos`
+- `NEXT_PUBLIC_API_BASE_URL` correto em `.env.local`?
+- CORS habilitado no backend?
+
 ### ngrok: `ERR_NGROK_3200` — endpoint offline
 
-A URL do ngrok não existe ou o túnel não está rodando. Use a URL **atual** do terminal ngrok, não URLs de exemplo.
-
-### ngrok: `502 Bad Gateway` / connection refused
-
-**Causa:** porta errada.
-
-```
-ngrok http 3001   ← deve ser igual ao PORT no .env
-npm run dev       ← Servidor rodando na mesma porta
-```
+Use a URL **atual** do terminal ngrok, não URLs antigas.
 
 ### Bot não responde no WhatsApp
 
 1. Evolution conectada? `"state": "open"`
-2. Webhook URL correta? `npm run evolution:webhook`
+2. Webhook correto? `npm run evolution:webhook`
 3. ngrok rodando?
 4. `npm run dev` rodando?
-5. Terminal mostra `[WhatsApp] ...` ao enviar mensagem?
-6. Número correto em `MEU_TELEFONE`?
+5. Número correto em `MEU_TELEFONE`?
 
-### Webhook apontando para URL errada
-
-Verifique:
+### Parcelas não agrupadas (dados antigos)
 
 ```bash
-curl http://localhost:8080/webhook/find/account -H "apikey: SUA_KEY"
+npm run backfill:grupo-id
 ```
-
-Se a URL estiver errada, atualize `WEBHOOK_PUBLIC_URL` e rode `npm run evolution:webhook`.
-
-### Evolution container reiniciando
-
-```bash
-docker logs evolution-api
-```
-
-Versão 2.3.7 exige Postgres + Redis (já configurados no `docker-compose.yml`).
 
 ### Prisma: não conecta ao banco
 
 - Verifique `DATABASE_URL` no `.env`
-- Neon: use URL com `?sslmode=require`
+- Neon: use `?sslmode=require`
 - Teste: `npx prisma db pull`
-
-### Parcelas não criadas
-
-- Parcela deve ser `01/12` (com barra), não só `12` sem contexto
-- `01/01` cria apenas 1 registro (à vista)
 
 ---
 
@@ -697,7 +605,7 @@ const TAGS = ["mercado", "comida", ...];
 - [Evolution API Docs](https://doc.evolution-api.com/)
 - [Prisma Docs](https://www.prisma.io/docs)
 - [Neon Docs](https://neon.tech/docs)
-- [ngrok Docs](https://ngrok.com/docs)
+- [Next.js Docs](https://nextjs.org/docs)
 
 ---
 

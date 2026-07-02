@@ -8,7 +8,7 @@ datasource db {
 
 model Gasto {
   id          String   @id
-  descricao   String?
+  grupoId     String?
   tag         String?
   valor       Decimal  @db.Decimal(10, 2)
   parcela     String   @default("1")
@@ -16,4 +16,6 @@ model Gasto {
   cartao      String
   responsavel String
   criadoEm    DateTime @default(now())
+
+  @@index([grupoId])
 }

@@ -5,10 +5,13 @@
   "main": "src/serve.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
+    "prestart": "prisma generate",
     "start": "node src/serve.js",
+    "predev": "prisma generate",
     "dev": "nodemon src/serve.js",
     "build": "prisma generate",
     "deploy:migrate": "prisma migrate deploy",
+    "backfill:grupo-id": "node scripts/backfill-grupo-id.js",
     "evolution:up": "docker compose up -d",
     "evolution:prod": "docker compose -f docker-compose.prod.yml up -d --build",
     "evolution:instance": "bash scripts/create-evolution-instance.sh",

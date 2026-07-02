@@ -1,17 +1,17 @@
 require("dotenv").config();
 const express = require("express");
-const { createGastosParcelados, listGastos } = require("./services/gastoService");
-const { handleWebhook } = require("./services/conversation");
-const prisma = require("./prisma");
+const cors = require("cors");
+const { createGastosParcelados, listGastos, deleteGasto } = require("./services/gastoService");
+const { handleUserMessage, handleWebhook } = require("./services/conversation");
 const app = express();
 
+app.use(cors());
 app.use(express.urlencoded({ extended: false }));
 app.use(express.json());
 
 // criar gasto
 app.post("/gastos", async (req, res) => {
     const {
-        descricao,
         tag,
         valor,
         valorTotal,
@@ -29,7 +29,6 @@ app.post("/gastos", async (req, res) => {
 
     try {
         const gastos = await createGastosParcelados({
-            descricao,
             tag,
             valor: valorGasto,
             parcela: parcelaGasto,
@@ -62,6 +61,23 @@ app.get("/gastos", async (req, res) => {
     return res.status(200).json(gastos);
 });
 
+// chat web
+app.post("/chat/message", async (req, res) => {
+    const { text, sessionId = "default" } = req.body ?? {};
+
+    if (!text || !String(text).trim()) {
+        return res.status(400).json({ erro: "Campo 'text' é obrigatório" });
+    }
+
+    try {
+        const { replies } = await handleUserMessage(String(sessionId), String(text).trim());
+        return res.status(200).json({ replies });
+    } catch (err) {
+        console.error("[Chat] Erro ao processar mensagem:", err);
+        return res.status(500).json({ erro: "Erro ao processar mensagem" });
+    }
+});
+
 // webhook Evolution (WhatsApp)
 app.get("/webhook/whatsapp", (_req, res) => {
     res.json({ ok: true, message: "Webhook WhatsApp ativo" });
@@ -78,15 +94,23 @@ app.post("/webhook/whatsapp", (req, res) => {
 // deletar gasto
 app.delete("/gastos/:id", async (req, res) => {
     const { id } = req.params;
+    const todasParcelas = req.query.todasParcelas === "true" || req.query.todas === "true";
 
     try {
-        const gasto = await prisma.gasto.delete({
-            where: { id },
-        });
-        return res.status(200).json(gasto);
+        const result = await deleteGasto(id, { todasParcelas });
+
+        if (result.quantidade === 1) {
+            return res.status(200).json(result.gastos[0]);
+        }
+
+        return res.status(200).json(result);
     } catch (err) {
         if (err.code === "P2025") {
             return res.status(404).json({ erro: "Gasto não encontrado" });
+        }
+
+        if (err.message?.includes("obrigatório")) {
+            return res.status(400).json({ erro: err.message });
         }
 
         console.error(err);

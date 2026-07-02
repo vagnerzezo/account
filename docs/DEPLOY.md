@@ -266,6 +266,8 @@ npm run evolution:webhook
 
 - [ ] `curl https://SUA-API/gastos` retorna JSON
 - [ ] `curl https://SUA-API/webhook/whatsapp` retorna `{"ok":true}`
+- [ ] `curl -X POST https://SUA-API/chat/message -d '{"text":"ajuda"}'` retorna `replies`
+- [ ] Frontend com `NEXT_PUBLIC_API_BASE_URL` apontando para a API
 - [ ] Evolution `connectionState` = `"open"`
 - [ ] Webhook aponta para URL correta (`npm run evolution:webhook`)
 - [ ] WhatsApp responde ao comando `novo`
@@ -306,10 +308,22 @@ npx prisma migrate deploy
 │                      ▼                      │
 │              Account API (Railway :443)     │
 │                      │                      │
-│                      ▼                      │
-│              PostgreSQL (Neon cloud)        │
+│         ┌────────────┼────────────┐         │
+│         ▼            ▼            ▼         │
+│   PostgreSQL    Next.js web    /chat/msg    │
+│   (Neon)        (Vercel)                    │
 └─────────────────────────────────────────────┘
 ```
+
+---
+
+## Frontend (Vercel)
+
+1. **Root Directory:** `frontend`
+2. **Build:** `npm run build` (automático)
+3. **Variável:** `NEXT_PUBLIC_API_BASE_URL=https://sua-api.railway.app`
+
+Guia: [FRONTEND.md](./FRONTEND.md)
 
 ---
 
